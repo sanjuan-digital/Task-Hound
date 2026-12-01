@@ -1,0 +1,11 @@
+# Allowlist: only what is listed here goes into the public repo. Anything new in this folder
+# (plans, briefs, notes, images) stays out unless it is added below.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/.claude-plugin/
+!/task-hound/
+
+# Written by Claude Code at every load; it lists this machine's own connectors.
+/task-hound/.claude-plugin/types/

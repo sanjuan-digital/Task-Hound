@@ -1,0 +1,19 @@
+{
+  "name": "task-hound",
+  "owner": {
+    "name": "San Juan Digital"
+  },
+  "metadata": {
+    "description": "Task-Hound: a heads-up pane for Claude Code that shows your plan, your agents, your commits and your spend at a glance."
+  },
+  "plugins": [
+    {
+      "name": "task-hound",
+      "source": "./task-hound",
+      "description": "A pane beside the chat: the project plan as cards (phases, steps with their full detail, gates), what each subagent and workflow is doing now, the git commits that name each step, budgets in dollars or tokens that warn, and a sweep of everything that needs you.",
+      "version": "0.14.1",
+      "license": "PolyForm-Shield-1.0.0",
+      "homepage": "https://github.com/sanjuan-digital/Task-Hound"
+    }
+  ]
+}

@@ -1,0 +1,134 @@
+{
+  "name": "task-hound",
+  "version": "0.14.1",
+  "description": "A pane beside the chat: the project plan as cards (phases, steps with their full detail, gates), what each subagent and workflow is doing now, the git commits that name each step, budgets in dollars or tokens that warn, and a sweep of everything that needs you.",
+  "author": {
+    "name": "San Juan Digital and Claude Code"
+  },
+  "license": "PolyForm-Shield-1.0.0",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "planPath": {
+      "type": "string",
+      "title": "Plan file",
+      "description": "The plan file, relative to the project root (or absolute). Leave empty for .claude/task-hound-plan.md, falling back to .claude/task-hound.md, .claude/taskdog.md and .claude/tracker.md.",
+      "default": ""
+    },
+    "budgetAgent": {
+      "type": "number",
+      "title": "Budget per agent ($)",
+      "description": "Warn when one agent's estimated cost passes 80% and 100% of this. 0 uses the plan's (or $2). The lower of yours and the plan's wins.",
+      "default": 0
+    },
+    "budgetSession": {
+      "type": "number",
+      "title": "Budget per session ($)",
+      "description": "Warn when the session's estimated cost passes 80% and 100% of this. 0 uses the plan's (or $20). The lower of yours and the plan's wins.",
+      "default": 0
+    },
+    "budgetPhase": {
+      "type": "number",
+      "title": "Budget per phase ($)",
+      "description": "Warn when the agents on one phase's steps pass 80% and 100% of this. 0 uses the plan's (off by default).",
+      "default": 0
+    },
+    "budgetAgentTokens": {
+      "type": "string",
+      "title": "Token budget per agent",
+      "description": "Used when the project's unit is tokens (the header's budget switch). Warn at 80% and 100% of this many tokens for one agent: 500k, 2M. Empty is off. The lower of yours and the plan's (budget: { agentTokens: ... }) wins.",
+      "default": ""
+    },
+    "budgetSessionTokens": {
+      "type": "string",
+      "title": "Token budget per session",
+      "description": "Used when the project's unit is tokens. Warn at 80% and 100% of this many tokens in the session, every loop counted: 5M. Empty is off.",
+      "default": ""
+    },
+    "budgetPhaseTokens": {
+      "type": "string",
+      "title": "Token budget per phase",
+      "description": "Used when the project's unit is tokens. Warn when the agents on one phase's steps pass 80% and 100% of this: 2M. Empty is off.",
+      "default": ""
+    },
+    "prices": {
+      "type": "string",
+      "title": "Your prices ($ per million tokens)",
+      "description": "Used only where Claude Code gives no dollar figure (a workflow's agents). model = input/output[/5-minute cache write/1-hour cache write/cache read], entries separated by ';': opus-5-5 = 4/20; sonnet = 2/10. A key matches any model id containing it. Empty uses Anthropic's API rates (Nov 2026); a plan's front matter prices: overrides for that project.",
+      "default": ""
+    },
+    "statusLine": {
+      "type": "boolean",
+      "title": "Status line",
+      "description": "Keep a one-line glance in the status line: the step in progress, steps done, agents running, cost against the session budget.",
+      "default": false
+    },
+    "updateVia": {
+      "type": "string",
+      "title": "How Claude updates the plan",
+      "description": "edit: Claude flips checkboxes with Edit (the default). tool: Claude calls Task-Hound's update tool, which refuses to pass a gate.",
+      "options": [
+        "edit",
+        "tool"
+      ],
+      "default": "edit"
+    },
+    "pinHeader": {
+      "type": "boolean",
+      "title": "Pin the header and agents",
+      "description": "Keep the header card (tabs included) at the pane's top and the agents box at its bottom while the plan scrolls between them. Takes effect where the surface reports scrolling (the terminal's dock); elsewhere the pane scrolls whole.",
+      "default": true
+    },
+    "titleSize": {
+      "type": "string",
+      "title": "Text size: project name",
+      "description": "The header's project name. VS Code and the desktop app honor sizes; the terminal has one size.",
+      "options": [
+        "caption",
+        "footnote",
+        "body",
+        "heading",
+        "title"
+      ],
+      "default": "heading"
+    },
+    "phaseSize": {
+      "type": "string",
+      "title": "Text size: phase titles",
+      "description": "Each phase's title row.",
+      "options": [
+        "caption",
+        "footnote",
+        "body",
+        "heading",
+        "title"
+      ],
+      "default": "body"
+    },
+    "stepSize": {
+      "type": "string",
+      "title": "Text size: step rows",
+      "description": "Each step's row, and an agent's name in the Agents view.",
+      "options": [
+        "caption",
+        "footnote",
+        "body",
+        "heading",
+        "title"
+      ],
+      "default": "body"
+    },
+    "detailSize": {
+      "type": "string",
+      "title": "Text size: detail lines",
+      "description": "The lines under a step (its first what: or note), agent lines, plan notes.",
+      "options": [
+        "caption",
+        "footnote",
+        "body",
+        "heading",
+        "title"
+      ],
+      "default": "footnote"
+    }
+  }
+}
