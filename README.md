@@ -10,7 +10,7 @@ Task-Hound is a productivity plugin for programmers, designed for use with Claud
 
 ## Why
 
-Because of the lack of a native "plan summary and progress" feature, opening a Claude Code session can easily turn "finding out where we left off" into a side mission through old chat logs, markdown and random files. Finally, you give up and ask Claude instead, burning tokens and clogging context. The promise of LLM-assisted coding can quickly get bogged down in the detritus of data left behind and the mental cost of sorting through it all.
+Because of the lack of a native "plan summary and progress" feature, opening a Claude Code session can easily turn finding out where you left off into a side mission through old chat logs, markdown and random files. Finally, you give up and ask Claude instead, burning tokens and clogging context. The promise of LLM-assisted coding can quickly get bogged down in the detritus of data left behind and the mental cost of sorting through it all.
 
 Task-Hound puts your projects on a leash and helps you get situated in a single glance instead of a side mission. We think that a tool like Task-Hound should be de rigueur in any IDE harness using LLMs to do work, not an afterthought or a gimmick - so we shipped one. Maybe you can make it better!
 
