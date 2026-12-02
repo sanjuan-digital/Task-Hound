@@ -6,9 +6,9 @@
 
 Task-Hound is a productivity plugin for programmers, designed for use with Claude Code within VS Code. It adds a dashboard beside the chat that tracks a project's status across its phases, along with its agents, workflows, git activity and spend. A **Sweep** button has Claude batch up every open item that needs your input and settle them with you in one pass. New phases and steps appear in the dashboard as you discuss them, so your brainstorms always stay in line with the plan.
 
-<p align="center"><img src="task-hound/docs/images/pane.png" alt="The Task-Hound pane in VS Code: the header with progress, WORKING, NEEDS YOU with a Sweep button, UP NEXT, agents and session cost, then the plan's phases" width="480"></p>
-
 You made a plan - now *use* it.
+
+<p align="center"><img src="task-hound/docs/images/pane.png" alt="The Task-Hound pane in VS Code: the header with progress, WORKING, NEEDS YOU with a Sweep button, UP NEXT, agents and session cost, then the plan's phases" width="480"></p>
 
 ## Why
 
