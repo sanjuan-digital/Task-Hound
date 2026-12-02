@@ -1,4 +1,4 @@
-import type { AgentRun, Budgets, NotifyKind, Plan, Unit } from '../types'
+import type { AgentRun, BackgroundTask, Budgets, NotifyKind, Plan, Unit } from '../types'
 import { LIVE } from './agents'
 import { amountText, limitText, measure } from './pricing'
 import { allSteps, isGateReady, phaseStatus, progress } from './plan'
@@ -29,6 +29,8 @@ export function conditions(
   sessionSpent: number,
   budgets: Budgets,
   kinds: ReadonlySet<NotifyKind>,
+  /** Background tasks (phase 26): a failed one is a failure, told once like an agent's. */
+  background: readonly BackgroundTask[] = [],
 ): Map<string, string> {
   const unit = budgets.unit
   // Dollar keys as before (a key told is never told again); token levels are their own.
@@ -37,6 +39,9 @@ export function conditions(
   if (kinds.has('failed')) {
     for (const run of runs) {
       if (run.status === 'failed' || run.outcome === 'failed') found.set(`failed:${run.id}`, `Agent failed: ${run.description}`)
+    }
+    for (const task of background) {
+      if (task.status === 'failed') found.set(`failed:bg:${task.id}`, `Background task failed: ${task.description}`)
     }
   }
   if (kinds.has('budget')) {

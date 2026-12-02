@@ -1,6 +1,6 @@
 import type { ElementTable, RenderElement, UiPressArgument } from 'claude-code'
 
-import type { AgentRun, AgentRunStatus, Budgets, Commit, GitState, History, OpenDiff, PaneView, Phase, Plan, Step, StepStatus, TokenUse, WorkflowAgentStatus, WorkflowRun } from '../types'
+import type { AgentRun, AgentRunStatus, BackgroundCron, BackgroundStatus, BackgroundTask, Budgets, Commit, GitState, History, OpenDiff, PaneView, Phase, Plan, Step, StepStatus, TokenUse, WorkflowAgentStatus, WorkflowRun } from '../types'
 import { budgetLevel, glanceText, phaseSpend } from './signals'
 import { costOf, duration, timingOf } from './history'
 import {
@@ -20,6 +20,7 @@ import type { Flag } from './agents'
 import { branchStep, commitsFor } from './git'
 import { SWEEP_LABEL, sweepItems } from './sweep'
 import { workflowCounts } from './workflows'
+import { endText, ordered, runningCount } from './background'
 import { amountText, cacheShare, limitText, measure, tokenText, totalOf } from './pricing'
 import type { SweepKind } from './sweep'
 
@@ -29,8 +30,8 @@ type Els = Pick<ElementTable, 'Box' | 'Text' | 'Button' | 'Code' | 'Link' | 'Mar
 export type TextSize = 'caption' | 'footnote' | 'body' | 'heading' | 'title'
 export const TEXT_SIZES: readonly TextSize[] = ['caption', 'footnote', 'body', 'heading', 'title']
 
-/** The tabs (Plan, Agents, Workflows, Git): bold, a step above body (the user, 2026-12-01). */
-const TAB_SIZE: TextSize = 'heading'
+/** The tabs: bold, at body size (the user, 2026-12-01: a step above body; 2026-12-02: a bit smaller). */
+const TAB_SIZE: TextSize = 'body'
 
 /** The person's text sizes: the header's project name, phase titles, step rows, and the lines under them. */
 export type Sizes = { title: TextSize; phase: TextSize; step: TextSize; detail: TextSize }
@@ -66,6 +67,9 @@ export type PaneInput = {
   /** Workflow runs this session, and the finished ones the person opened. */
   workflows: readonly WorkflowRun[]
   openRuns: readonly string[]
+  /** Background tasks (phase 26) and the session's crons. */
+  background: readonly BackgroundTask[]
+  crons: readonly BackgroundCron[]
   /** Files edited while no step was in progress (22.3): the sweep lists them as drift. */
   unplanned: readonly string[]
   git: GitState | null
@@ -231,6 +235,8 @@ const shortPath = (path: string) => path.replace(/\\/g, '/').split('/').slice(-2
 
 const RUN_COLOR: Record<WorkflowRun['status'], string> = { running: TINT.phaseWorking, completed: 'success', failed: 'error', stopped: 'subtle', interrupted: 'warning' }
 const RUN_GLYPH: Record<WorkflowRun['status'], string> = { running: '◐', completed: '✓', failed: '✗', stopped: '■', interrupted: '◌' }
+const BG_COLOR: Record<BackgroundStatus, string> = { running: TINT.phaseWorking, completed: 'success', failed: 'error', killed: 'subtle', interrupted: 'warning', ended: 'subtle' }
+const BG_GLYPH: Record<BackgroundStatus, string> = { running: '◐', completed: '✓', failed: '✗', killed: '■', interrupted: '◌', ended: '○' }
 const WF_AGENT_COLOR: Record<WorkflowAgentStatus, string> = { running: TINT.phaseWorking, done: 'success', failed: 'error', stopped: 'subtle' }
 const WF_AGENT_GLYPH: Record<WorkflowAgentStatus, string> = { running: '●', done: '✓', failed: '✗', stopped: '■' }
 
@@ -242,6 +248,7 @@ const SWEEP_COLOR: Record<SweepKind, string> = {
   review: 'warning',
   blocked: 'error',
   agent: 'warning',
+  background: 'error',
   drift: 'warning',
 }
 
@@ -338,7 +345,7 @@ export function drawPane(els: Els, input: PaneInput, act: PaneActions) {
     seenIds.add(one.id)
   }
   // The hound sweep: what needs the person, ranked cheapest first. The pane lists it; Claude settles it.
-  const sweep = sweepItems(current, runs, input.budgets, input.history, now, one => stepKey(one, repeatedIds), input.unplanned)
+  const sweep = sweepItems(current, runs, input.budgets, input.history, now, one => stepKey(one, repeatedIds), input.unplanned, input.background)
   const stepsById = new Map(
     current.phases.flatMap(phase => phase.steps.flatMap(step => (step.id === null ? [] : [[step.id, { phase, step }] as const]))),
   )
@@ -781,6 +788,8 @@ export function drawPane(els: Els, input: PaneInput, act: PaneActions) {
           </Box>
         </Box>
       )}
+      {/* A rule above the tabs (the user, 2026-12-02). */}
+      {divider('tabs')}
       {/* Wrapped onto a second row, the buttons keep ~2px apart (a tenth of a row); the terminal can't draw less than a row. */}
       <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={input.surface === 'terminal' ? 0 : 0.1} {...(input.surface === 'terminal' ? { marginTop: 1 } : { marginTop: 0.5, marginBottom: 0.5 })}>
         <Button key="view:plan" plain hotkey="1" dimColor={shown !== 'plan'} onPress={() => act.setView('plan')}>
@@ -793,13 +802,19 @@ export function drawPane(els: Els, input: PaneInput, act: PaneActions) {
             {`Agents${runs.length > 0 ? ` ${runs.length}` : ''}`}
           </Text>
         </Button>
-        {/* Plan, Agents, Workflows, Git: the user's order (2026-12-01), the hotkeys numbered along it. */}
+        {/* Plan, Agents, Workflows, Background, Git: the user's order (2026-12-01, Background before Git 2026-12-02), the hotkeys numbered along it. */}
         <Button key="view:workflows" plain hotkey="3" dimColor={shown !== 'workflows'} onPress={() => act.setView('workflows')}>
           <Text size={TAB_SIZE} weight="bold">
             {`Workflows${flows.agents > 0 ? ` ${flows.agents}` : input.workflows.length > 0 ? ` ${input.workflows.length}` : ''}`}
           </Text>
         </Button>
-        <Button key="view:git" plain hotkey="4" dimColor={shown !== 'git'} onPress={() => act.setView('git')}>
+        {/* Phase 26: named Background, not Tasks (a task here already means a step). Its count is what runs now, else what it holds. */}
+        <Button key="view:background" plain hotkey="4" dimColor={shown !== 'background'} onPress={() => act.setView('background')}>
+          <Text size={TAB_SIZE} weight="bold">
+            {`Background${runningCount(input.background) > 0 ? ` ${runningCount(input.background)}` : input.background.length > 0 ? ` ${input.background.length}` : ''}`}
+          </Text>
+        </Button>
+        <Button key="view:git" plain hotkey="5" dimColor={shown !== 'git'} onPress={() => act.setView('git')}>
           <Text size={TAB_SIZE} weight="bold">
             {`Git${git?.isRepo && git.changed.length > 0 ? ` ${git.changed.length}` : ''}`}
           </Text>
@@ -1081,6 +1096,96 @@ export function drawPane(els: Els, input: PaneInput, act: PaneActions) {
           <Text dimColor>No workflows this session yet. A run shows here from its launch: its agents, what each is doing, and how it ended.</Text>
         ) : (
           [...input.workflows].reverse().map(run => workflowBlock(run))
+        )}
+      </Box>,
+      pinnedAgents(),
+    )
+  }
+
+  if (shown === 'background') {
+    const listed = ordered(input.background)
+    const groups: [string, BackgroundTask[]][] = [
+      ['RUNNING', listed.filter(task => task.status === 'running')],
+      ['FAILED', listed.filter(task => task.status === 'failed')],
+      ['FINISHED', listed.filter(task => task.status !== 'running' && task.status !== 'failed')],
+    ]
+    const who = (task: BackgroundTask) => {
+      const agent = task.agentId === null ? undefined : runs.find(run => run.id === task.agentId)
+      return task.agentId === null ? 'main' : `agent ${shorten(agent?.description ?? task.agentId, 28)}`
+    }
+    const taskRow = (task: BackgroundTask) => (
+      <Box key={`bg-task:${task.id}`} flexDirection="column" marginTop={0.5}>
+        <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
+          <Box flexShrink={0}>
+            <Text color={BG_COLOR[task.status]}>{BG_GLYPH[task.status]}</Text>
+          </Box>
+          <Box flexShrink={1} minWidth={0}>
+            <Text>
+              <Text weight="bold">{task.description}</Text>
+              <Text color={BG_COLOR[task.status]}> {endText(task)}</Text>
+              <Text dimColor> · {duration((task.endedAt ?? now) - task.startedAt)}</Text>
+            </Text>
+          </Box>
+        </Box>
+        {task.command !== null && (
+          <Box paddingLeft={2} flexShrink={1} minWidth={0}>
+            <Text size={sizes.detail} dimColor wrap="truncate">
+              {shorten(`${task.kind === 'monitor' ? '◉' : '$'} ${task.command.replace(/\s+/g, ' ')}`, Math.max(12, inner - 2))}
+            </Text>
+          </Box>
+        )}
+        <Box paddingLeft={2} flexShrink={1} minWidth={0}>
+          <Text size={sizes.detail} dimColor wrap="truncate">
+            {[who(task), task.stepIds.length > 0 ? task.stepIds.map(id => `[${id}]`).join(' ') : '', task.kind === 'monitor' ? 'monitor' : ''].filter(Boolean).join(' · ')}
+          </Text>
+        </Box>
+        {task.lastLine !== undefined && (
+          <Box paddingLeft={2} flexShrink={1} minWidth={0}>
+            <Text size={sizes.detail} dimColor wrap="truncate">
+              {shorten(`▸ ${task.lastLine}`, Math.max(12, inner - 2))}
+            </Text>
+          </Box>
+        )}
+      </Box>
+    )
+    return frame(
+      <Box key="background-view" flexDirection="column" paddingX={1} marginTop={1}>
+        {input.background.length === 0 && input.crons.length === 0 ? (
+          <Text dimColor>No background tasks this session yet. A command run in the background (or moved there with Ctrl+B) or a Monitor shows here from its start, and how it ended; scheduled wakeups and loops are listed too.</Text>
+        ) : (
+          <Box flexDirection="column">
+            {groups
+              .filter(([, tasks]) => tasks.length > 0)
+              .map(([title, tasks]) => (
+                <Box key={`bg-group:${title}`} flexDirection="column" marginBottom={0.5}>
+                  <Text dimColor weight="bold" size={sizes.detail}>
+                    {title}
+                  </Text>
+                  {tasks.map(taskRow)}
+                </Box>
+              ))}
+            {input.crons.length > 0 && (
+              <Box key="bg-scheduled" flexDirection="column" marginTop={0.5}>
+                <Text dimColor weight="bold" size={sizes.detail}>
+                  SCHEDULED
+                </Text>
+                {input.crons.map(cron => (
+                  <Box key={`bg-cron:${cron.id}`} flexDirection="column" marginTop={0.5}>
+                    <Text>
+                      <Text color="claude">⏱ </Text>
+                      <Text weight="bold">{cron.schedule}</Text>
+                      <Text dimColor> · {cron.recurring ? 'recurring' : 'once'}</Text>
+                    </Text>
+                    <Box paddingLeft={2} flexShrink={1} minWidth={0}>
+                      <Text size={sizes.detail} dimColor wrap="truncate">
+                        {shorten(cron.prompt.replace(/\s+/g, ' '), Math.max(12, inner - 2))}
+                      </Text>
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            )}
+          </Box>
         )}
       </Box>,
       pinnedAgents(),

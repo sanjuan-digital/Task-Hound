@@ -1,6 +1,6 @@
 {
   "name": "task-hound",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "A pane beside the chat: the project plan as cards (phases, steps with their full detail, gates), what each subagent and workflow is doing now, the git commits that name each step, budgets in dollars or tokens that warn, and a sweep of everything that needs you.",
   "author": {
     "name": "San Juan Digital and Claude Code"

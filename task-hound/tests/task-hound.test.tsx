@@ -13,6 +13,8 @@ import { TINT, estimateRows, fileUrl, projectOf } from '../hooks/view'
 import { currentPhase, needsYou, nextReady, parsePlan, phaseStatus, progress, stepIdIn, waitingOn } from '../hooks/plan'
 import { sweepItems, sweepPrompt } from '../hooks/sweep'
 import { afterReload, endedBy, metaOf, withAgentStarted } from '../hooks/workflows'
+import * as bg from '../hooks/background'
+import type { BackgroundStatus } from '../types'
 import { BLOCK_END, BLOCK_START, planPathFor, withBlock } from '../hooks/claudemd'
 import { amountText, cacheShare, costOfUse, limitText, parsePrices, priceFor, tokenAmount, totalOf, useOf } from '../hooks/pricing'
 import { nudgeText } from '../hooks/register'
@@ -2311,10 +2313,10 @@ test('text wraps: step rows, notes, agent lines and commit lines never truncate;
   expect((await ui.find({ key: 'card:6.1' }))?.text).toContain('feat: parse step bodies')
   expect(await ui.find({ key: 'agents-6.2' })).toBeDefined()
   // (The header's light rules clip: they are a line of dashes, not text. Here: above WORKING, NEEDS YOU, UP NEXT
-  // and the agents line.)
+  // the agents line and the tabs.)
   const plan = wrapsIn(await treeOf(ui))
   expect(plan.filter(one => one.wrap !== 'clip')).toEqual([])
-  expect(plan.filter(one => one.wrap === 'clip').map(one => /^─+$/.test(one.text))).toEqual([true, true, true, true])
+  expect(plan.filter(one => one.wrap === 'clip').map(one => /^─+$/.test(one.text))).toEqual([true, true, true, true, true])
 
   // The preview under a closed step: three lines at most.
   const previews = await ui.findAll({ type: 'Text', text: 'bordered phase cards' })
@@ -2761,11 +2763,12 @@ test('tabs read Plan, Agents, Workflows, Git (hotkeys 1-4) and wrap a tenth of a
     expect(tabs?.props?.rowGap).toBe(surface === 'terminal' ? 0 : 0.1)
     expect(tabs?.props?.flexWrap).toBe('wrap')
     const buttons = (tabs?.children ?? []).filter((one): one is Drawn => typeof one !== 'string')
-    expect(buttons.slice(0, 4).map(one => [one.props?.key, one.props?.hotkey])).toEqual([
+    expect(buttons.slice(0, 5).map(one => [one.props?.key, one.props?.hotkey])).toEqual([
       ['view:plan', '1'],
       ['view:agents', '2'],
       ['view:workflows', '3'],
-      ['view:git', '4'],
+      ['view:background', '4'],
+      ['view:git', '5'],
     ])
     expect(buttons.some(one => one.props?.key === 'sweep')).toBe(false)
     // The phase controls are not tabs: they head the phases, in the plan's body.
@@ -2890,15 +2893,15 @@ test('narrowed, a step row keeps its glyph beside its text: the row never wraps,
   await ui.unmount()
 })
 
-test('the tab labels are bold and a step above body', async ($, on) => {
+test('the tab labels are bold, at body size', async ($, on) => {
   mock.clock(on)
   v2(on)
   await $.session.start({ cwd: '/proj', surface: 'vscode', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'vscode' })
-  for (const key of ['view:plan', 'view:agents', 'view:workflows', 'view:git']) {
+  for (const key of ['view:plan', 'view:agents', 'view:workflows', 'view:background', 'view:git']) {
     const tab = await ui.find({ key })
     const label = (tab?.children ?? []).find((one): one is Found => typeof one !== 'string' && (one as Found).type === 'Text')
-    expect(label?.props.size).toBe('heading')
+    expect(label?.props.size).toBe('body')
     expect(label?.props.weight).toBe('bold')
   }
   await ui.unmount()
@@ -3298,4 +3301,301 @@ test('history only in the old store is brought over into the file once; a rename
   delete world.files['/proj/.claude/task-hound-plan.md']
   await clock.advance(3000)
   expect(parseHistory(world.files['/proj/.claude/task-hound.history.json'])?.moves).toEqual(old.moves)
+})
+
+// ── Phase 26: background tasks ──
+
+const NOW = 1_000
+const ctx = { now: NOW, stepIds: ['6.2'] }
+
+test('a background task starts by the flag, by Ctrl+B, as a PowerShell command and as a Monitor; a foreground call starts none', () => {
+  const flagged = bg.startedBy(
+    'Bash',
+    { command: 'npm test', description: 'Run the tests', run_in_background: true },
+    { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1', backgroundOutputPath: '/tmp/b1.output' },
+    { ...ctx, agentId: 'a1' },
+  )
+  expect(flagged).toEqual({
+    id: 'b1', kind: 'shell', description: 'Run the tests', command: 'npm test', startedAt: NOW, endedAt: null, status: 'running', agentId: 'a1', stepIds: ['6.2'], outputPath: '/tmp/b1.output',
+  })
+  // Ctrl+B: the command ran in the foreground, then the person moved it; the answer carries both flags.
+  const moved = bg.startedBy('Bash', { command: 'sleep 90 && echo hi' }, { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b2', backgroundedByUser: true }, ctx)
+  expect(moved).toMatchObject({ id: 'b2', kind: 'shell', description: 'sleep 90 && echo hi', agentId: null })
+  expect(bg.startedBy('PowerShell', { command: 'Start-Sleep 5', description: 'nap' }, { backgroundTaskId: 'p1' }, ctx)).toMatchObject({ id: 'p1', kind: 'shell', description: 'nap' })
+  expect(bg.startedBy('Monitor', { description: 'Watch the log', command: 'tail -f x.log', timeout_ms: 300000 }, { taskId: 'm1', timeoutMs: 300000 }, ctx)).toMatchObject({
+    id: 'm1', kind: 'monitor', description: 'Watch the log', command: 'tail -f x.log',
+  })
+  expect(bg.startedBy('Bash', { command: 'ls' }, { stdout: 'a', stderr: '', interrupted: false }, ctx)).toBeNull()
+  expect(bg.startedBy('Bash', { command: 'ls' }, 'text', ctx)).toBeNull()
+  expect(bg.startedBy('Read', { command: 'ls' }, { backgroundTaskId: 'x' }, ctx)).toBeNull()
+})
+
+test('a task ends by its notification: the status word, an exit code, a Monitor line is no end; TaskStop kills', () => {
+  const list = [
+    bg.startedBy('Bash', { command: 'a' }, { backgroundTaskId: 'b1' }, ctx),
+    bg.startedBy('Bash', { command: 'b' }, { backgroundTaskId: 'b2' }, ctx),
+    bg.startedBy('Monitor', { description: 'w', command: 'c' }, { taskId: 'm1' }, ctx),
+  ].filter((one): one is NonNullable<typeof one> => one !== null)
+  const note = (id: string, status: string, summary = '') => `<task-notification><task-id>${id}</task-id><status>${status}</status><summary>${summary}</summary></task-notification>`
+  expect(bg.notifiedBy(list, note('b1', 'completed', 'Background command "a" completed (exit code 0)'))).toEqual({ id: 'b1', status: 'completed', exitCode: 0, line: null })
+  expect(bg.notifiedBy(list, note('b2', 'failed', 'Background command "b" failed (exit code 2)'))).toMatchObject({ id: 'b2', status: 'failed', exitCode: 2 })
+  expect(bg.notifiedBy(list, note('b1', 'completed', 'exit code 3'))?.status).toBe('failed')
+  expect(bg.notifiedBy(list, note('b1', 'killed'))?.status).toBe('killed')
+  // A Monitor's event reports a line; it is not the watch ending.
+  expect(bg.notifiedBy(list, '<task-notification><task-id>m1</task-id><summary>Monitor event</summary><event>ERROR: disk full</event></task-notification>')).toEqual({
+    id: 'm1', status: null, exitCode: null, line: 'ERROR: disk full',
+  })
+  expect(bg.notifiedBy(list, note('m1', 'completed'))?.status).toBe('completed')
+  // Not ours: another id, or no status at all.
+  expect(bg.notifiedBy(list, note('zzz', 'completed'))).toBeNull()
+  expect(bg.notifiedBy(list, '<task-notification><task-id>b1</task-id></task-notification>')).toBeNull()
+  // Already finished: a second notification changes nothing.
+  expect(bg.notifiedBy(bg.withEnded(list, 'b1', 'completed', 5), note('b1', 'failed'))).toBeNull()
+
+  expect(bg.stoppedBy(list, { task_id: 'b2' })).toBe('b2')
+  expect(bg.stoppedBy(list, { shell_id: 'b1' })).toBe('b1')
+  expect(bg.stoppedBy(list, { task_id: 'nope' })).toBeNull()
+  const killed = bg.withEnded(list, 'b2', 'killed', 50)
+  expect(killed.find(one => one.id === 'b2')).toMatchObject({ status: 'killed', endedAt: 50 })
+  expect(bg.stoppedBy(killed, { task_id: 'b2' })).toBeNull()
+})
+
+test('reconcile adds in-flight shells and monitors never seen, skips subagents and workflows, and closes what is gone', () => {
+  const tracked = [
+    bg.startedBy('Bash', { command: 'a', description: 'tracked and still going' }, { backgroundTaskId: 'b1' }, { ...ctx, agentId: 'a1' }),
+    bg.startedBy('Bash', { command: 'b', description: 'tracked and gone' }, { backgroundTaskId: 'b2' }, ctx),
+    bg.startedBy('Bash', { command: 'c', description: 'was lost at a reload' }, { backgroundTaskId: 'b3' }, ctx),
+  ].filter((one): one is NonNullable<typeof one> => one !== null)
+  const lost = bg.afterReload(JSON.parse(JSON.stringify(tracked)), 77)
+  expect(lost.map(one => [one.id, one.status, one.endedAt])).toEqual([['b1', 'interrupted', 77], ['b2', 'interrupted', 77], ['b3', 'interrupted', 77]])
+
+  const listed = [
+    { id: 'b1', type: 'shell', status: 'running', description: 'x', command: 'a' },
+    { id: 'b3', type: 'shell', status: 'running', description: 'x', command: 'c' },
+    { id: 'n1', type: 'shell', status: 'running', description: 'dev server', command: 'npm run dev' },
+    { id: 'n2', type: 'monitor', status: 'running', description: 'watch deploys' },
+    { id: 's1', type: 'subagent', status: 'running', description: 'an agent' },
+    { id: 'w1', type: 'workflow', status: 'running', description: 'a workflow' },
+  ]
+  const after = bg.reconcile(lost, listed, 99, { stepIds: ['6.5'] })
+  expect(after.map(one => [one.id, one.status])).toEqual([['b1', 'running'], ['b2', 'ended'], ['b3', 'running'], ['n1', 'running'], ['n2', 'running']])
+  expect(after.find(one => one.id === 'b2')).toMatchObject({ endedAt: 99 })
+  expect(after.find(one => one.id === 'b1')?.endedAt).toBeNull()
+  expect(after.find(one => one.id === 'n1')).toMatchObject({ kind: 'shell', description: 'dev server', command: 'npm run dev', stepIds: ['6.5'], agentId: null })
+  expect(after.find(one => one.id === 'n2')).toMatchObject({ kind: 'monitor', command: null })
+
+  // A SubagentStop closes only that agent's own tasks.
+  const running = tracked.map(one => ({ ...one }))
+  const scoped = bg.reconcile(running, [], 5, { agentId: 'a1' })
+  expect(scoped.map(one => [one.id, one.status])).toEqual([['b1', 'ended'], ['b2', 'running'], ['b3', 'running']])
+})
+
+test('the last line of output drops ANSI and blanks; crons are read as far as they look like crons; the tab lists running, failed, finished', () => {
+  expect(bg.lastLineOf('one\n\x1b[32mtwo ok\x1b[0m\n\n  \n')).toBe('two ok')
+  expect(bg.lastLineOf('')).toBeNull()
+  expect(bg.lastLineOf('tick 4\nall good\n[exited with code 0]\n')).toBe('all good')
+  expect(bg.lastLineOf('[exited with code 3]\n')).toBeNull()
+  expect(bg.cronsOf([{ id: 'c1', schedule: '0 9 * * 1-5', recurring: true, prompt: 'standup' }, { nope: 1 }])).toEqual([{ id: 'c1', schedule: '0 9 * * 1-5', recurring: true, prompt: 'standup' }])
+  expect(bg.cronsOf(undefined)).toEqual([])
+  const task = (id: string, status: BackgroundStatus, startedAt: number) => ({ ...(bg.startedBy('Bash', { command: id }, { backgroundTaskId: id }, { now: startedAt, stepIds: [] }) as NonNullable<ReturnType<typeof bg.startedBy>>), status })
+  expect(bg.ordered([task('old', 'completed', 1), task('bad', 'failed', 2), task('live', 'running', 3), task('new', 'ended', 4)]).map(one => one.id)).toEqual(['live', 'bad', 'new', 'old'])
+  // Past thirty, finished ones go first and a running one stays.
+  let list: ReturnType<typeof bg.ordered> = [task('first', 'running', 0)]
+  for (let i = 0; i < 35; i++) list = bg.withTask(list, task(`t${i}`, 'completed', i + 1))
+  expect(list).toHaveLength(bg.KEEP_TASKS)
+  expect(list[0]?.id).toBe('first')
+  expect(list.at(-1)?.id).toBe('t34')
+})
+
+/** The engine beneath a background run: Bash, PowerShell and Monitor answer as they do for a call run in the background. */
+function backgrounding(on: On, reached = { stops: 0 }) {
+  let next = 0
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; command?: string; run_in_background?: boolean; moved?: boolean }
+    if ((input.tool === 'Bash' || input.tool === 'PowerShell') && (input.run_in_background === true || input.moved === true)) {
+      return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: `bg${++next}`, ...(input.moved ? { backgroundedByUser: true } : { backgroundOutputPath: '/tmp/out.txt' }) } }
+    }
+    if (input.tool === 'Monitor') return { result: { taskId: `mon${++next}`, timeoutMs: 300000, persistent: false } }
+    return { result: { stdout: 'ok', stderr: '', interrupted: false } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('classic.Stop', () => {
+    reached.stops++
+    return {}
+  })
+  on('classic.SubagentStop', () => ({}))
+}
+
+const NOTE = (id: string, status: string, summary = '') => `<task-notification><task-id>${id}</task-id><status>${status}</status><summary>${summary}</summary></task-notification>`
+
+test('a background run, event by event: started by the flag, by Ctrl+B and as a Monitor, ended by notification and by TaskStop, shown in the Background tab', async ($, on) => {
+  mock.clock(on)
+  const world = project(on, { '/proj/.claude/task-hound-plan.md': SWEEP_PLAN, '/tmp/out.txt': 'compiling\nPASS 12 tests\n' })
+  void world
+  backgrounding(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background')
+
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the test suite', run_in_background: true } as never)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 600', description: 'A slow build', moved: true } as never)
+  await $.tool.call({ tool: 'Monitor', command: 'tail -f deploy.log', description: 'Watch the deploy', timeout_ms: 300000 } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 3')
+  await ui.press({ key: 'view:background' })
+  const view = async () => (await ui.find({ key: 'background-view' }))?.text ?? ''
+  expect(await view()).toContain('RUNNING')
+  for (const text of ['Run the test suite', 'A slow build', 'Watch the deploy', '$ npm test', 'main']) expect(await view()).toContain(text)
+  // Linked to the step in progress at its start (SWEEP_PLAN has none: no link shown).
+  expect(await view()).not.toContain('[1.')
+
+  // The first finishes: a notification says so. The second is stopped by a TaskStop call. The Monitor speaks, then ends.
+  await $.prompt.submit({ text: NOTE('bg1', 'completed', 'Background command "npm test" completed (exit code 0)'), origin: { kind: 'task-notification' } } as never)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'bg2' } as never)
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 1')
+  await $.prompt.submit({ text: '<task-notification><task-id>mon3</task-id><event>deploy started</event></task-notification>', origin: { kind: 'task-notification' } } as never)
+  expect(await view()).toContain('▸ deploy started')
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 1')
+  await $.prompt.submit({ text: NOTE('mon3', 'completed'), origin: { kind: 'task-notification' } } as never)
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 3')
+  const text = await view()
+  expect(text).toContain('FINISHED')
+  expect(text).not.toContain('RUNNING')
+  expect(text).toContain('completed')
+  expect(text).toContain('stopped')
+  // The last line of the first one's output file (the engine's internal path), read once it ended.
+  expect(text).toContain('▸ PASS 12 tests')
+  await ui.unmount()
+})
+
+test('a background command run by an agent links to its step; one run by main links to the steps in progress', async ($, on) => {
+  mock.clock(on)
+  project(on, { '/proj/.claude/task-hound-plan.md': PLAN })
+  backgrounding(on)
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'a1' }))
+  on('agent.list', () => ({ value: [agentInfo('a1', 'running')] }))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.agent.spawn({ ...SPAWN, description: '[3.1] fork the plugin' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'make a', description: 'by the agent', run_in_background: true, ...IN_AGENT } as never)
+  await $.tool.call({ tool: 'Bash', command: 'make b', description: 'by main', run_in_background: true } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'view:background' })
+  const row = async (id: string) => (await ui.find({ key: `bg-task:${id}` }))?.text ?? ''
+  expect(await row('bg1')).toContain('agent [3.1] fork the plugin')
+  expect(await row('bg1')).toContain('[3.1]')
+  // PLAN's step in progress is 3.2.
+  expect(await row('bg2')).toContain('main')
+  expect(await row('bg2')).toContain('[3.2]')
+  await ui.unmount()
+})
+
+test('classic.Stop reconciles: it adds what it never saw (not subagents or workflows) and closes what is gone; crons are listed; the event passes through', async ($, on) => {
+  mock.clock(on)
+  project(on, { '/proj/.claude/task-hound-plan.md': SWEEP_PLAN })
+  const reached = { stops: 0 }
+  backgrounding(on, reached)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm run watch', description: 'The watcher', run_in_background: true } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'view:background' })
+
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      { id: 'srv1', type: 'shell', status: 'running', description: 'Dev server', command: 'npm run dev' },
+      { id: 'sub1', type: 'subagent', status: 'running', description: 'Some agent' },
+      { id: 'wf1', type: 'workflow', status: 'running', description: 'Some workflow' },
+    ],
+    session_crons: [{ id: 'cron1', schedule: '*/30 * * * *', recurring: true, prompt: 'check the build and tell me if it broke' }],
+  })
+  expect(reached.stops).toBe(1)
+  const view = async () => (await ui.find({ key: 'background-view' }))?.text ?? ''
+  expect(await view()).toContain('Dev server')
+  expect(await view()).not.toContain('Some agent')
+  expect(await view()).not.toContain('Some workflow')
+  // bg1 was not in the list: it ended unheard.
+  expect(await view()).toContain('The watcher')
+  expect(await view()).toContain('ended, outcome unknown')
+  expect(await view()).toContain('SCHEDULED')
+  expect(await view()).toContain('*/30 * * * *')
+  expect(await view()).toContain('recurring')
+  expect(await view()).toContain('check the build and tell me if it broke')
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 1')
+
+  // A SubagentStop passes through too, and an empty list with no crons clears the crons.
+  await $.classic.SubagentStop({ agent_id: 'a9', agent_type: 'general-purpose', stop_hook_active: false, background_tasks: [], session_crons: [] } as never)
+  expect(await view()).not.toContain('SCHEDULED')
+  await ui.unmount()
+})
+
+test('background tasks are kept in the store; after a reload a running one reads lost, and the next turn end settles it', async ($, on) => {
+  mock.clock(on)
+  const store = new Map<string, unknown>()
+  remembering(on, store)
+  backgrounding(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', description: 'Dev server', run_in_background: true } as never)
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'The tests', run_in_background: true } as never)
+  const kept = store.get('background:/proj') as { id: string; status: string }[]
+  expect(kept.map(one => [one.id, one.status])).toEqual([['bg1', 'running'], ['bg2', 'running']])
+
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'view:background' })
+  const view = async () => (await ui.find({ key: 'background-view' }))?.text ?? ''
+  expect(await view()).toContain('lost at reload')
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 2')
+
+  // The turn ends: only the dev server is still in flight.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'bg1', type: 'shell', status: 'running', description: 'Dev server', command: 'npm run dev' }] })
+  expect((await ui.find({ key: 'view:background' }))?.text).toBe('Background 1')
+  expect(await view()).toContain('RUNNING')
+  expect(await view()).toContain('ended, outcome unknown')
+  expect((store.get('background:/proj') as { id: string; status: string }[]).map(one => [one.id, one.status])).toEqual([['bg1', 'running'], ['bg2', 'ended']])
+  await ui.unmount()
+})
+
+test('a failed background task is a sweep item and raises one notification', async ($, on) => {
+  const clock = mock.clock(on)
+  const { told } = signalled(on, { value: 0 })
+  backgrounding(on)
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the test suite', run_in_background: true } as never)
+  expect(told.notes).toEqual([])
+  const before = (await $.ui.mount({ ...PANE, surface: 'desktop' }))
+  const sweepBefore = Number(/Sweep (\d+)/.exec((await before.find({ key: 'sweep' }))?.text ?? '')?.[1] ?? 0)
+  await before.unmount()
+
+  await $.prompt.submit({ text: NOTE('bg1', 'failed', 'Background command "npm test" failed (exit code 1)'), origin: { kind: 'task-notification' } } as never)
+  expect(told.notes).toEqual(['Background task failed: Run the test suite'])
+  await clock.advance(15_000)
+  await clock.advance(15_000)
+  expect(told.notes).toHaveLength(1)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'sweep' }))?.text).toBe(`Sweep ${sweepBefore + 1}`)
+  await ui.press({ key: 'sweep' })
+  expect((await ui.find({ key: 'sweep-view' }))?.text).toContain('Run the test suite')
+  expect((await ui.find({ key: 'sweep-view' }))?.text).toContain('failed (exit 1)')
+  await ui.press({ key: 'view:background' })
+  expect((await ui.find({ key: 'background-view' }))?.text).toContain('FAILED')
+  expect((await ui.find({ key: 'background-view' }))?.text).toContain('failed (exit 1)')
+  await ui.unmount()
+})
+
+test('sweepItems lists a recently failed background task, not a completed or an old one', () => {
+  const task = (id: string, status: BackgroundStatus, endedAt: number) => ({
+    ...(bg.startedBy('Bash', { command: id, description: `job ${id}` }, { backgroundTaskId: id }, { now: 0, stepIds: ['1.2'] }) as NonNullable<ReturnType<typeof bg.startedBy>>),
+    status,
+    endedAt,
+    exitCode: status === 'failed' ? 1 : 0,
+  })
+  const now = 3 * 24 * 3_600_000
+  const items = sweepItems(null, [], budgetsOf(undefined, {}, 'usd'), EMPTY_HISTORY, now, undefined, [], [task('fresh', 'failed', now - 60_000), task('old', 'failed', 1000), task('fine', 'completed', now - 60_000)])
+  expect(items.map(one => [one.kind, one.title])).toEqual([['background', 'job fresh']])
+  expect(items[0]?.reason).toBe('failed (exit 1) · fresh · for 1.2')
+  expect(sweepPrompt(items, 'plan.md', '2026-12-02')).toContain('[background] job fresh')
+  expect([...conditions(null, [], 0, budgetsOf(undefined, {}, 'usd'), notifyKindsOf(undefined), [task('fresh', 'failed', 5), task('fine', 'completed', 5)])]).toEqual([
+    ['failed:bg:fresh', 'Background task failed: job fresh'],
+  ])
 })

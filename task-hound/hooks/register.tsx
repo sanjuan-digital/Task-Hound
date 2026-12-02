@@ -1,11 +1,25 @@
 import { atom, read, update } from 'claude-code'
 import type { ConfigValue, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { AgentRun, GitState, History, TokenUse, Unit, WorkflowRun } from '../types'
+import type { AgentRun, BackgroundTask, GitState, History, TokenUse, Unit, WorkflowRun } from '../types'
 import { LIVE, newRun, withInfo, withReport, withTool } from './agents'
 import { GIT_LOG, GIT_STATUS, GIT_WORKTREES, NO_REPO, gitShow, parseLog, parseStatus, parseWorktrees, trimDiff } from './git'
 import { EMPTY_HISTORY, hasHistory, historyFileFor, historyKey, historyText, movesBetween, parseHistory, withMoves, withRecord, withRuns, withStepUse } from './history'
 import { addIds, adoptText, checkPlan, checkReport } from './adopt'
+import {
+  afterReload as backgroundAfterReload,
+  backgroundKey,
+  cronsOf,
+  isSame,
+  lastLineOf,
+  notifiedBy,
+  reconcile,
+  startedBy,
+  stoppedBy,
+  withEnded,
+  withLine,
+  withTask,
+} from './background'
 import { parsePlan, stepIdIn } from './plan'
 import { REPORT_KINDS, report } from './report'
 import type { ReportKind } from './report'
@@ -59,6 +73,9 @@ const agentsOpen = atom({ plugin: 'task-hound', key: 'agentsOpen' } as const, tr
 const pinSurfaces = atom({ plugin: 'task-hound', key: 'pinSurfaces' } as const, [])
 const workflows = atom({ plugin: 'task-hound', key: 'workflows' } as const, [], { shape: 'workflows-1' })
 const openRuns = atom({ plugin: 'task-hound', key: 'openRuns' } as const, [])
+// Phase 26: background tasks (kept per project in $.store) and the session's crons (as the last turn end listed them).
+const background = atom({ plugin: 'task-hound', key: 'background' } as const, [], { shape: 'background-1' })
+const crons = atom({ plugin: 'task-hound', key: 'crons' } as const, [])
 const unplanned = atom({ plugin: 'task-hound', key: 'unplanned' } as const, [])
 const unit = atom({ plugin: 'task-hound', key: 'unit' } as const, 'usd')
 const sessionUse = atom({ plugin: 'task-hound', key: 'sessionUse' } as const, NO_USE)
@@ -215,6 +232,82 @@ async function keepWorkflows($: EngineInterface, change: (runs: readonly Workflo
   await $.store.set(workflowsKey(await $.session.root()), await read($, workflows)).catch(() => undefined)
 }
 
+/** The project's background tasks from $.store, as a reload finds them (one still running then is interrupted). */
+async function loadBackground($: EngineInterface) {
+  const stored = await $.store.get(backgroundKey(await $.session.root())).catch(() => undefined)
+  const now = await $.clock.now()
+  await update($, background, () => backgroundAfterReload(stored, now))
+}
+
+/** Changes the background tasks and keeps them in $.store, so they outlive a reload; written only when something changed. */
+async function keepBackground($: EngineInterface, change: (tasks: readonly BackgroundTask[]) => BackgroundTask[]) {
+  const before = await read($, background)
+  const after = change(before)
+  if (isSame(before, after)) return
+  await update($, background, () => after)
+  await saveBackground($)
+}
+
+const saveBackground = async ($: EngineInterface) => {
+  await $.store.set(backgroundKey(await $.session.root()), await read($, background)).catch(() => undefined)
+}
+
+const TAIL_BYTES = 4096
+
+/**
+ * The last line of a background task's output file. The path is the engine's internal `backgroundOutputPath`, so this
+ * may stop working: any failure reads as no line, and the row draws without it. Only the file's last few KB are read.
+ */
+async function tailOf($: EngineInterface, path: string): Promise<string | null> {
+  try {
+    const size = (await $.fs.stat(path))?.size ?? 0
+    const text = await $.fs.read(path, { offset: Math.max(0, size - TAIL_BYTES), length: TAIL_BYTES })
+    return typeof text === 'string' ? lastLineOf(text) : null
+  } catch {
+    return null
+  }
+}
+
+/** The last line of each running task's output, from their files (the atom only: a line is no reason to write the store). */
+async function refreshLines($: EngineInterface, only?: string) {
+  for (const task of await read($, background)) {
+    if (task.outputPath === undefined || (only !== undefined ? task.id !== only : task.status !== 'running')) continue
+    const line = await tailOf($, task.outputPath)
+    if (line !== null) await update($, background, list => withLine(list, task.id, line))
+  }
+}
+
+/** The steps a task is linked to: its agent's step, else the steps in progress now. */
+async function stepsFor($: EngineInterface, agentId: string | undefined): Promise<string[]> {
+  if (agentId !== undefined) {
+    const own =
+      (await read($, agents)).find(run => run.id === agentId)?.stepId ??
+      (await read($, workflows)).flatMap(run => run.agents).find(agent => agent.id === agentId)?.stepId
+    if (own) return [own]
+  }
+  return ((await read($, plan))?.phases ?? []).flatMap(phase => phase.steps.filter(one => one.status === 'doing' && one.id !== null).map(one => one.id as string))
+}
+
+type StopLike = { background_tasks?: readonly { id: string; type: string; status: string; description: string; command?: string }[]; session_crons?: unknown }
+
+/**
+ * A turn end's list of what is in flight (Stop, SubagentStop): adds tasks never seen starting, closes those that
+ * ended unheard, and keeps the crons. `agentId` (a SubagentStop) limits the closing to that agent's own tasks.
+ */
+async function reconcileBackground($: EngineInterface, e: StopLike, agentId?: string) {
+  if (e.session_crons !== undefined) {
+    const found = cronsOf(e.session_crons)
+    if (JSON.stringify(found) !== JSON.stringify(await read($, crons))) await update($, crons, () => found)
+  }
+  if (e.background_tasks === undefined) return
+  const now = await $.clock.now()
+  const stepIds = await stepsFor($, undefined)
+  await keepBackground($, list => reconcile(list, e.background_tasks ?? [], now, { stepIds, ...(agentId !== undefined ? { agentId } : {}) }))
+  await refreshLines($)
+  await update($, clockAt, () => now)
+  await signalSoon($)
+}
+
 /**
  * The plan's history (22.7), from the first of: its file beside the plan; the history of the plan this one replaces
  * when that file is gone (a rename: the history follows the plan); Task-Hound's store, where history lived before
@@ -293,6 +386,7 @@ async function sweepInstructions($: EngineInterface): Promise<{ count: number; t
     now,
     step => stepKey(step, repeated),
     await read($, unplanned),
+    await read($, background),
   )
   return { count: items.length, text: sweepPrompt(items, file === '' ? 'the plan' : file, dayOf(now)) }
 }
@@ -622,7 +716,7 @@ async function signal($: EngineInterface) {
   // The session's spend in the project's unit: Claude Code's dollars, or every loop's tokens.
   const spent = budgets.unit === 'usd' ? await read($, sessionUsd) : totalOf(await read($, sessionUse))
   await keepHistory($, kept => withRuns(kept, runs))
-  const found = conditions(current, runs, spent, budgets, notifyKindsOf(current?.meta))
+  const found = conditions(current, runs, spent, budgets, notifyKindsOf(current?.meta), await read($, background))
   const told = new Set(await read($, notified))
   const fresh = [...found].filter(([key]) => !told.has(key))
   if (fresh.length > 0) {
@@ -682,6 +776,7 @@ export const register: Register = (on, options) => {
     await refreshPlan($, true).catch(() => undefined)
     await refreshGit($, true).catch(() => undefined)
     await loadWorkflows($).catch(() => undefined)
+    await loadBackground($).catch(() => undefined)
     await loadUnitAndUse($).catch(() => undefined)
     await signalSoon($)
     if ((await read($, agents)).some(isOpenRun)) startAgentPoll($)
@@ -830,6 +925,27 @@ export const register: Register = (on, options) => {
         await update($, clockAt, () => now)
       }
     }
+    // Phase 26: a background shell or monitor started (the answer names its task), or a TaskStop killed one. Read
+    // defensively from the answer; a failure here never touches the call.
+    if (ran.deny === undefined && ran.result !== undefined) {
+      try {
+        const input = e as unknown as Record<string, unknown>
+        const now = await $.clock.now()
+        const task = startedBy(String(e.tool), input, ran.result, { now, ...(id !== undefined ? { agentId: id } : {}), stepIds: await stepsFor($, id) })
+        if (task) {
+          await keepBackground($, list => withTask(list, task))
+          await update($, clockAt, () => now)
+        } else if (e.tool === 'TaskStop') {
+          const stopped = stoppedBy(await read($, background), input)
+          if (stopped !== null) {
+            await keepBackground($, list => withEnded(list, stopped, 'killed', now))
+            await update($, clockAt, () => now)
+          }
+        }
+      } catch {
+        // Never breaks the call.
+      }
+    }
     if (path !== undefined) {
       const file = await read($, planFile)
       if (file !== '' && (normal(path) === normal(file) || normal(file).endsWith('/' + normal(path)))) {
@@ -931,6 +1047,25 @@ export const register: Register = (on, options) => {
         await keepWorkflows($, list => withRunEnded(list, ended.runId, ended.status, now))
         await update($, clockAt, () => now)
       }
+      // A background task's notification: it ended (status), or a Monitor reported a line.
+      try {
+        const heard = notifiedBy(await read($, background), e.text)
+        if (heard) {
+          const now = await $.clock.now()
+          const { status, line, exitCode, id } = heard
+          if (status !== null) {
+            await keepBackground($, list => withEnded(list, id, status, now, exitCode))
+            await refreshLines($, id)
+            await saveBackground($)
+            await signalSoon($)
+          } else if (line !== null) {
+            await update($, background, list => withLine(list, id, line))
+          }
+          await update($, clockAt, () => now)
+        }
+      } catch {
+        // Never breaks the prompt.
+      }
     }
     // The turn-end nudge rides on the next prompt, for Claude alone (22.4): a few dozen tokens, only when needed.
     if (pendingNudge !== '') {
@@ -939,6 +1074,16 @@ export const register: Register = (on, options) => {
       return next({ ...e, context: [...(e.context ?? []), note] })
     }
 
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Phase 26: at a turn's end the engine lists what is still in flight (and the session's crons). Observed only.
+  on('classic.Stop', async ($, e, next) => {
+    await reconcileBackground($, e).catch(() => undefined)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+  on('classic.SubagentStop', async ($, e, next) => {
+    await reconcileBackground($, e, e.agent_id).catch(() => undefined)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1067,6 +1212,8 @@ export const register: Register = (on, options) => {
         openSteps: await read($, openSteps),
         agentsOpen: await read($, agentsOpen),
         workflows: await read($, workflows),
+        background: await read($, background),
+        crons: await read($, crons),
         openRuns: await read($, openRuns),
         unplanned: await read($, unplanned),
         git: await read($, git),

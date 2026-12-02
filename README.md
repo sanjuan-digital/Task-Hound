@@ -4,7 +4,7 @@
 
 **See your plan, your progress, and where your input is needed at a glance. Know what your agents are doing, why they are doing it, and what they'll do next, all in one place.**
 
-Task-Hound is a productivity plugin for programmers, designed for use with Claude Code within VS Code. It adds a dashboard beside the chat that tracks a project's status across its phases, along with its agents, workflows, git activity and spend. A **Sweep** button has Claude batch up every open item that needs your input and settle them with you in one pass. New phases and steps appear in the dashboard as you discuss them, so your brainstorms always stay in line with the plan.
+Task-Hound is a productivity plugin for programmers, designed for use with Claude Code within VS Code. It adds a dashboard beside the chat that tracks a project's status across its phases, along with its agents, workflows, background tasks, git activity and spend. A **Sweep** button has Claude batch up every open item that needs your input and settle them with you in one pass. New phases and steps appear in the dashboard as you discuss them, so your brainstorms always stay in line with the plan.
 
 You made a plan - now *use* it.
 
@@ -46,6 +46,7 @@ Task-Hound says: *"Prior Planning Prevents Poor Performance!"*
 - **The plan as cards.** Phases you can open and close, and steps with their status, owner, estimate and checks. A click opens a step's card with everything about it.
 - **❗ NEEDS YOU and the Sweep.** One line in the header lists what waits on you, and **Sweep** settles it with Claude in batches.
 - **Live agents and workflows.** What each subagent and workflow agent is doing now: its current tool, context, tokens and cost. Flags show when one stalls, fails or runs over budget.
+- **Background tasks.** The tests, scripts, dev servers and monitors Claude leaves running, with how each one ended. A failed one shows in the sweep.
 - **Git linked to steps.** Commits that name a step (`[3.2]` in the subject) show on that step. The header shows the branch, commits to push and pull, and uncommitted files.
 - **Cost and tokens.** Session, phase and step totals in dollars or tokens, with budgets that warn but never stop anything.
 
@@ -72,7 +73,7 @@ Then reload the window, or start a new session. `-Undo` (`--undo`) puts the last
 ## Quick start
 
 1. In a project, run `/task-hound init` (or `/th init`). It writes a starter plan at `.claude/task-hound-plan.md`, and offers to add a short section to the project's `CLAUDE.md` so Claude keeps the plan even where Task-Hound isn't loaded. Already have a plan? See [Bringing in an existing plan](#bringing-in-an-existing-plan).
-2. The pane opens. Press `1` Plan, `2` Agents, `3` Workflows, `4` Git. Click a phase to open it, and a step to see its card.
+2. The pane opens. Press `1` Plan, `2` Agents, `3` Workflows, `4` Background, `5` Git. Click a phase to open it, and a step to see its card.
 3. Work as usual. Claude adds steps, flips their status, and tags agents and commits with step ids (`[3.2] guard tests`), so agents show under their step and commits on its card.
 4. When ❗ NEEDS YOU shows a count, press **Sweep** (`s`) and then **Settle with Claude**.
 
@@ -90,7 +91,7 @@ Then reload the window, or start a new session. `-Undo` (`--undo`) puts the last
 - the agents line, always shown: `● 3 agents running · 1 workflow running`, with how many are flagged
 - the session's cost and tokens against its budget, with the **budget in $ ⇄** switch (`u`)
 
-Then the tabs: `1` Plan, `2` Agents, `3` Workflows, `4` Git.
+Then the tabs: `1` Plan, `2` Agents, `3` Workflows, `4` Background, `5` Git.
 
 ### The sweep (`s`)
 
@@ -100,7 +101,7 @@ A read-only list of everything that needs you, cheapest to settle first:
 3. questions (`ask:` bullets in the plan)
 4. other steps in review
 5. blocked steps, with their reason
-6. failed or over-budget agents
+6. failed or over-budget agents, and background tasks that failed in the last day
 7. drift: a done step with unticked checks, a step in progress for a day with no agent on it, files edited while no step was in progress
 
 Within each kind, what unblocks the most steps comes first, then what has waited longest. A click on an item opens its step card.
@@ -160,7 +161,23 @@ Each workflow run of the session, newest first: its name, description and phases
 
 A run that is still going stays open, and a finished one folds to its title line. The last 8 runs are kept per project and outlive a reload. A run still going when the window reloaded reads interrupted, because its end can no longer be heard.
 
-### Git (`4`)
+### Background (`4`)
+
+The shells and monitors Claude leaves running in the background: a test run, a build, a dev server, a script. A task starts when Claude runs a command with `run_in_background`, moves one there with Ctrl+B (terminal only: VS Code keeps Ctrl+B for its sidebar), or starts a Monitor. It ends when Claude Code reports it finished, or when Claude stops it.
+
+Tasks are grouped **RUNNING**, **FAILED** and **FINISHED**. Each row shows:
+- what the task is, how it ended (`completed`, `failed (exit 3)`, `stopped`), and how long it ran
+- its command, cut to the pane's width
+- who started it (`main`, or the agent) and the step it belongs to: the agent's step, or else the steps in progress when it started
+- `▸` its last line of output, when Claude Code's output file can be read
+
+A **SCHEDULED** section below lists the session's scheduled wakeups and `/loop` jobs: when each fires, whether it repeats, and its prompt.
+
+A failed task raises one notification, and stays in the sweep for a day. The last 30 tasks are kept per project and outlive a reload. A task running when the window reloaded reads `lost at reload` until the next turn ends, when Claude Code's own list of what is still running settles it. A task that disappears from that list without an end report reads `ended, outcome unknown`.
+
+Only what a Claude session starts shows here. Commands you run yourself in a terminal don't.
+
+### Git (`5`)
 
 The plan folder's repository:
 - the branch and its upstream, and the step a `th/<id>-…` branch is for
@@ -335,7 +352,7 @@ notify: [gate, failed, phase-done, budget]
 ---
 ```
 
-**Notifications** come once for each of these: a gate is waiting on you, an agent failed, a phase finished, or an agent, the session or a phase passes 80% or 100% of its budget. What already stands when the session starts isn't notified. Front matter `notify:` picks which ones you get, and `notify: none` turns them off.
+**Notifications** come once for each of these: a gate is waiting on you, an agent or a background task failed, a phase finished, or an agent, the session or a phase passes 80% or 100% of its budget. What already stands when the session starts isn't notified. Front matter `notify:` picks which ones you get, and `notify: none` turns them off.
 
 **Prices.** Where Claude Code gives a dollar figure (the session, or an Agent call's subagent), Task-Hound uses it. Elsewhere it uses Anthropic's API rates as of November 2026, or yours. The `prices` setting takes `model = input/output[/5-minute cache write/1-hour cache write/cache read]` in dollars per million tokens, with entries separated by `;`, as in `opus-5-5 = 4/20; sonnet = 2/10`. A key matches any model id that contains it. A plan's front matter `prices:` overrides yours for that project, and `/task-hound prices off` goes back to Anthropic's rates.
 
@@ -366,7 +383,7 @@ Every change is proven before it's written: Task-Hound takes the added ids back 
   - **step totals:** tokens spent per step id
 
   Entries point to steps by id, and times are milliseconds since 1970. From these, a step card shows how long the step has been in its status, its cycle time, how that compares with its `est:`, and what every agent run on it cost, even after the session that ran it has ended. Commit the file with the plan to keep the history with the project, or add it to `.gitignore` to keep it private. If you rename the plan, its history follows it.
-- **Task-Hound's store** (in `~/.claude/plugins/store/`) keeps a backup copy of the history, your $ / tokens choice per project, the session's token total and the last 8 workflow runs. It never leaves your machine.
+- **Task-Hound's store** (in `~/.claude/plugins/store/`) keeps a backup copy of the history, your $ / tokens choice per project, the session's token total, the last 8 workflow runs and the last 30 background tasks. It never leaves your machine.
 
 None of this is Claude's memory. Claude's own memory and chat history live elsewhere, and Task-Hound neither reads nor writes them.
 

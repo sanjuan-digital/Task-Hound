@@ -106,7 +106,7 @@ export type AgentRun = {
   use?: TokenUse
 }
 
-export type PaneView = 'plan' | 'agents' | 'git' | 'workflows' | 'sweep'
+export type PaneView = 'plan' | 'agents' | 'git' | 'workflows' | 'background' | 'sweep'
 
 /** Budgets in the project's unit (dollars or tokens); null is off. Warnings only. */
 export type Budgets = { unit: Unit; agent: number | null; session: number | null; phase: number | null }
@@ -215,6 +215,43 @@ export type WorkflowRun = {
   agents: WorkflowAgent[]
 }
 
+/** What a background task is: a shell command, a Monitor watch, or another kind the engine lists. */
+export type BackgroundKind = 'shell' | 'monitor' | 'other'
+
+/**
+ * How a background task stands. interrupted: it was running when the window reloaded, so its end was never heard.
+ * ended: the engine's list no longer names it and no notification said how it ended (outcome unknown).
+ */
+export type BackgroundStatus = 'running' | 'completed' | 'failed' | 'killed' | 'interrupted' | 'ended'
+
+/** One task a session ran in the background (phase 26): from its start, to the notification (or the list) that ends it. */
+export type BackgroundTask = {
+  /** The engine's task id, which its notification and TaskStop name. */
+  id: string
+  kind: BackgroundKind
+  description: string
+  command: string | null
+  startedAt: number
+  endedAt: number | null
+  status: BackgroundStatus
+  /** The agent that started it; null for the main loop. */
+  agentId: string | null
+  /** The steps it is linked to: its agent's step, else the steps in progress at its start. */
+  stepIds: string[]
+  /** The exit code its notification gave, when it did. */
+  exitCode?: number | null
+  /** The engine's file of its output (marked internal there): read only for the last line, behind a catch. */
+  outputPath?: string
+  /** The last line of its output, when it could be read (a Monitor's last event). */
+  lastLine?: string
+}
+
+/** A task as the Stop event lists the engine's in-flight background work (the part Task-Hound reads). */
+export type BackgroundSummary = { id: string; type: string; status: string; description: string; command?: string }
+
+/** A session cron: a scheduled wakeup or a /loop. */
+export type BackgroundCron = { id: string; schedule: string; recurring: boolean; prompt: string }
+
 /** The patch of the commit the person opened in the Git view. */
 export type OpenDiff = { hash: string; text: string; isCut: boolean }
 
@@ -253,6 +290,10 @@ declare module 'claude-code' {
       workflows: Shaped<WorkflowRun[]>
       /** Finished runs the person opened in the Workflows view (running ones are always open), by runId. */
       openRuns: string[]
+      /** Background tasks this project's sessions started (phase 26): the engine keeps no list to poll. */
+      background: Shaped<BackgroundTask[]>
+      /** The session's crons as the last turn end listed them. */
+      crons: BackgroundCron[]
       /** Files edited this session while no step was in progress (22.3); cleared when a step moves. */
       unplanned: string[]
       /** The project's unit (phase 24), kept in $.store per project folder; switched from the header. */

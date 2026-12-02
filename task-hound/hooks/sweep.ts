@@ -1,4 +1,4 @@
-import type { AgentRun, Budgets, History, Phase, Plan, Step } from '../types'
+import type { AgentRun, BackgroundTask, Budgets, History, Phase, Plan, Step } from '../types'
 import { LIVE, flagsOf } from './agents'
 import { dependentsOf, isFinished, isGateReady } from './plan'
 
@@ -8,9 +8,9 @@ import { dependentsOf, isFinished, isGateReady } from './plan'
  */
 
 /** Cheapest first: a confirm is one click's worth of thought, a blocked step may need a decision with consequences. */
-export type SweepKind = 'confirm' | 'gate' | 'ask' | 'review' | 'blocked' | 'agent' | 'drift'
+export type SweepKind = 'confirm' | 'gate' | 'ask' | 'review' | 'blocked' | 'agent' | 'background' | 'drift'
 
-export const SWEEP_ORDER: readonly SweepKind[] = ['confirm', 'gate', 'ask', 'review', 'blocked', 'agent', 'drift']
+export const SWEEP_ORDER: readonly SweepKind[] = ['confirm', 'gate', 'ask', 'review', 'blocked', 'agent', 'background', 'drift']
 
 /** A step in progress this long with no agent on it has likely drifted from what is really going on (22.3). */
 export const STALE_MS = 24 * 60 * 60_000
@@ -22,6 +22,7 @@ export const SWEEP_LABEL: Record<SweepKind, string> = {
   review: 'review',
   blocked: 'blocked',
   agent: 'agent',
+  background: 'background',
   drift: 'drift',
 }
 
@@ -71,6 +72,8 @@ export function sweepItems(
   keyOf: (step: Step) => string = step => step.id ?? `line:${step.line}`,
   /** Files edited this session while no step was in progress (22.3): work the plan doesn't know about. */
   unplanned: readonly string[] = [],
+  /** Background tasks (phase 26): one that failed lately is an item. */
+  background: readonly BackgroundTask[] = [],
 ): SweepItem[] {
   const items: SweepItem[] = []
   const ofStep = (phase: Phase, step: Step, kind: SweepKind, reason: string): SweepItem => ({
@@ -142,6 +145,25 @@ export function sweepItems(
     })
   }
 
+  // A failed background task, for a day after it failed (older ones would nag for good).
+  for (const task of background) {
+    if (task.status !== 'failed' || now - (task.endedAt ?? task.startedAt) >= STALE_MS) continue
+    items.push({
+      kind: 'background',
+      id: null,
+      title: task.description,
+      reason: [`failed${task.exitCode !== undefined && task.exitCode !== null ? ` (exit ${task.exitCode})` : ''}`, task.command !== null ? task.command.slice(0, 120) : '', task.stepIds.length > 0 ? `for ${task.stepIds.join(', ')}` : '', task.lastLine ?? '']
+        .filter(Boolean)
+        .join(' · '),
+      phase: null,
+      line: null,
+      key: null,
+      agentId: null,
+      unblocks: 0,
+      since: task.endedAt ?? task.startedAt,
+    })
+  }
+
   if (unplanned.length > 0) {
     const names = unplanned.map(path => path.replace(/\\/g, '/').split('/').slice(-2).join('/'))
     items.push({
@@ -187,7 +209,7 @@ export function sweepPrompt(items: readonly SweepItem[], file: string, today: st
     'How to run it:',
     '- Read each step in the plan first, so every question carries the detail the person needs to answer without looking anything up.',
     '- Ask with AskUserQuestion, up to 4 questions per call, in the order above (cheapest first). One question per item.',
-    '- Options per kind. confirm, review, gate: Approve; Send back (with a note); Skip for now. question: the choices the ask implies, else Answer in a note; Skip. blocked: Unblock with a decision (the options the reason implies); Skip the step; Leave blocked. agent: Retry; Drop it; Ignore. drift: Fix the plan (tick the checks, flip the step, or add a step for the unplanned files); Leave it as it is.',
+    '- Options per kind. confirm, review, gate: Approve; Send back (with a note); Skip for now. question: the choices the ask implies, else Answer in a note; Skip. blocked: Unblock with a decision (the options the reason implies); Skip the step; Leave blocked. agent: Retry; Drop it; Ignore. background: Look into why it failed; Run it again; Ignore. drift: Fix the plan (tick the checks, flip the step, or add a step for the unplanned files); Leave it as it is.',
     '- Where an answer has implications (a gate passed opens the next phase, a send-back reopens work, an unblock changes a plan), ask the follow-up in the next batch before writing.',
     `- Record every answer in the plan with Edit, by the plan's write rules: flip the checkbox (approve → [x]; send back → [~] or [ ] with the person's reason; unblock → [ ] or [~]; skip the step → [-]) and add a \`note: ${today}: <the answer, in a few words>\` bullet under the step. A question answered: turn its \`ask:\` bullet into such a note. Skipped for now: change nothing.`,
     '- Never mark a GATE done unless the person approved it in this sweep.',
