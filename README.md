@@ -8,6 +8,8 @@ Task-Hound is a productivity plugin for programmers, designed for use with Claud
 
 <p align="center"><img src="task-hound/docs/images/pane.png" alt="The Task-Hound pane in VS Code: the header with progress, WORKING, NEEDS YOU with a Sweep button, UP NEXT, agents and session cost, then the plan's phases" width="480"></p>
 
+You made a plan - now *use* it.
+
 ## Why
 
 Because of the lack of a native "plan summary and progress" feature, opening a Claude Code session and trying to remember where you left off, let alone project specifics, can easily become a side mission through old chat logs, markdown and random files. Finally, you give up and ask Claude instead, burning tokens and clogging context. The promise of LLM-assisted coding can quickly get bogged down in the detritus of data left behind and the mental cost of sorting through it all.
